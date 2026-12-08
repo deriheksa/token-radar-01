@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { buildDossier } from './vendor/makefun-board.ts';
 import RM from './dashboard/model.js';
 
-type P = { slug: string; name: string; cat: string; chains: string[]; tvl: number; ch7: number; listed: number; age: number; tok: boolean; mcap: number; rev: number; parent: string | null; wrapOf: string | null };
+type P = { slug: string; name: string; cat: string; chains: string[]; tvl: number; ch7: number; listed: number; age: number; tok: boolean; sym: string; gk: string; mcap: number; rev: number; parent: string | null; wrapOf: string | null };
 const arg = (name: string, fallback: string): string => { const at = process.argv.indexOf(`--${name}`); if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1]!; const eq = process.argv.find((a) => a.startsWith(`--${name}=`)); return eq === undefined ? fallback : eq.slice(name.length + 3); };
 const inArg = process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : arg('input', process.env.SNAPSHOT ?? '/input');
 const SNAP = inArg.endsWith('.json') ? inArg : join(inArg, 'snapshot.json');
@@ -26,7 +26,7 @@ const listedSec = (v: any): number => typeof v === 'string' ? (Date.parse(v) / 1
 const ps: P[] = raw.map((r) => ({
   slug: String(r.slug ?? r.name), name: String(r.name ?? r.slug), cat: String(r.category ?? 'Other'), chains: Array.isArray(r.chains) ? r.chains : [],
   tvl: Math.max(0, Number(r.tvl_usd ?? r.tvl) || 0), ch7: Number(r.change_7d) || 0, listed: listedSec(r.listed_at ?? r.listedAt), age: 0,
-  tok: !!((r.symbol && r.symbol !== '-') || r.gecko_id), mcap: Number(r.mcap_usd ?? r.mcap) || 0, rev: Number(r.revenue30d ?? r.fees30d) || 0,
+  tok: !!((r.symbol && r.symbol !== '-') || r.gecko_id), sym: String(r.symbol ?? '').toUpperCase(), gk: String(r.gecko_id ?? ''), mcap: Number(r.mcap_usd ?? r.mcap) || 0, rev: Number(r.revenue30d ?? r.fees30d) || 0,
   parent: r.parentProtocol ? String(r.parentProtocol).replace('parent#', '') : null, wrapOf: r.wrapOf ?? null,
 }));
 const NOW = Date.parse(asOfStr) / 1000 || Math.max(0, ...ps.map((p) => p.listed));
@@ -40,6 +40,13 @@ const medAge = datedAges.length ? datedAges[Math.floor(datedAges.length / 2)] : 
 for (const p of ps) { p.age = p.listed ? Math.max(0, NOW - p.listed) / 31557600 : medAge; }
 const watch = new Set<string>((j.watchlist ?? []).map(String));
 const bySlug = new Map(ps.map((p) => [p.slug, p]));
+// Token-level ledger: protocols sharing one token (same gecko id or symbol) share one market cap.
+// The largest protocol leads; the rest are "shared" and are not independent token records.
+// (Diagnose on the real snapshot: no two priced comparables share a token, so this changes no fit — it only labels the ledger honestly.)
+const tkey = (p: P) => p.gk || p.sym, tgroups = new Map<string, P[]>();
+for (const p of ps) if (p.tok && tkey(p)) { if (!tgroups.has(tkey(p))) tgroups.set(tkey(p), []); tgroups.get(tkey(p))!.push(p); }
+const lead = new Map<string, P>([...tgroups].map(([k, m]) => [k, m.reduce((a, b) => (b.tvl > a.tvl || (b.tvl === a.tvl && b.slug < a.slug) ? b : a))]));
+const isShared = (p: P) => p.tok && !!tkey(p) && lead.get(tkey(p)) !== p;
 
 // ---- 2. Ledger: every protocol lands in exactly one group, with the rule that put it there ----
 const stem = (n: string) => n.toLowerCase().replace(/\s*\bv[1-9]\b.*$/, '').trim();
@@ -62,7 +69,7 @@ function parentOf(p: P): [P, string] | null {
   parentCache.set(p.slug, r); return r;
 }
 const group = (p: P): [string, string] =>
-  p.tok ? ['token', p.mcap > 0 ? 'priced comparable' : 'records a token but has no usable market cap'] : isCex(p) ? ['exchange', 'category CEX'] : isBridge(p) ? ['bridge', 'category Bridge'] :
+  isShared(p) ? ['shared', `shares the ${p.sym || p.gk} token with ${lead.get(tkey(p))!.name}`] : p.tok ? ['token', p.mcap > 0 ? 'priced comparable' : 'records a token but has no usable market cap'] : isCex(p) ? ['exchange', 'category CEX'] : isBridge(p) ? ['bridge', 'category Bridge'] :
   isWrap(p) ? ['wrapped', 'wrapped or staked product'] : isVer(p) ? ['versioned', 'version of a protocol that has a token'] :
   parentTok(p) ? ['offlist', `parent ${parentOf(p)![0].name} records a token (${parentOf(p)![1]})`] : ['ranked', 'no token, not a derivative'];
 const ledger = ps.map((p) => { const [g, r] = group(p); return { slug: p.slug, name: p.name, cat: p.cat, tvl: p.tvl, g, r }; });
@@ -170,6 +177,7 @@ const agreeF = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.flat))
 const rankBand = RM.q(rows.map((r) => r.rHi[HD] - r.rLo[HD]), 0.5), wfMiss = RM.miss(M.V.wf), looMiss = RM.miss(M.V.loo), flatRow = M.VS.rows[0], tdAge = M.OS.rows.find((r: any) => r.term === 'age');
 const ageCoef = bt.odds.find((c: any) => c.name === 'age'), lastO = M.OS.rows.filter((r: any) => r.kept).at(-1);
 chk('invariant', 'Ledger partition', Object.values(counts).reduce((a, b) => a + b, 0) === ps.length && ledger.length === ps.length, `${ledger.length} of ${ps.length} protocols, each in exactly one group`);
+chk('invariant', 'Each token is one comparable', new Set(compsP.map((p) => tkey(p))).size === compsP.length, `${compsP.length} priced comparables, each a distinct token (no two share a symbol or gecko id)`);
 chk('invariant', 'Unique slugs', ps.length === new Set(ps.map((p) => p.slug)).size, 'no duplicate protocol ids');
 chk('invariant', 'Ranks in order', rows.every((r, i) => r.rank === i + 1 && (i === 0 || r.implied <= rows[i - 1].implied)), `ranks 1-${rows.length}, implied value never rises`);
 chk('invariant', 'Implied = launch value x odds', rows.every((r) => Math.abs(r.ifLaunch * r.oddsH[HD] - r.implied) <= Math.max(2, r.implied * 1e-3)), 'recomputed for every row');
