@@ -39,7 +39,7 @@
   const miss = (r) => Math.exp(q(r.map(Math.abs), 0.5));
 
   // data = { comps (priced tokens, oldest first), pool (everyone a token could come from, oldest first), cand (rows to rank) }
-  // each item: { tvl, ch7, age (years), cat, nch, rev, mcap | tok | off }
+  // each item: { tvl, ch7, age (years), cat, nch, rev, mcap | tok }
   function run(data, o = {}) {
     const { comps, pool } = data, SB = o.signB ?? 100, cc = {};
     for (const p of comps) cc[p.cat] = (cc[p.cat] || 0) + 1;
@@ -121,23 +121,23 @@
     }
     // windows: 1, 2, 3 years, and "lifetime" = until the oldest cohort's age (how long peers were observed)
     const dH = (p, h) => (h < 3 ? h + 1 : Math.max(0, Amax - p.age));
-    const price = (p, f = 1) => {
+    const price = (p) => {
       const xv = F(p, VS.kept), mult = Math.exp(dot(V.b, xv)), ifL = mult * Math.max(p.tvl, 1e5), xo = F(p, OS.kept), F0 = sig(dot(ob, xo));
-      const odds = [0, 1, 2, 3].map((h) => Math.min(1, Math.max(0, (sig(dot(ob, F(p, OS.kept, dH(p, h)))) - F0) / (1 - F0 + 1e-9))) * f);
+      const odds = [0, 1, 2, 3].map((h) => Math.min(1, Math.max(0, (sig(dot(ob, F(p, OS.kept, dH(p, h)))) - F0) / (1 - F0 + 1e-9))));
       return { mult, ifL, F0, odds, xv, xo };
     };
     return { cats, names, F, lamVec, span, yv, evalValue, VS, OS, V, ob, baseRate, Q, Q0, interval, OH, placebo, price, revOK, yC, yP, Amax, dH };
   }
 
   // bootstrap refits: rank range per window, estimation range (window hd), coefficient standard errors
-  function boot(M, data, B, seed, fo, hd) {
+  function boot(M, data, B, seed, hd) {
     const { comps, pool, cand } = data, Xv = comps.map((p) => M.F(p, M.VS.kept)), Xo = pool.map((p) => M.F(p, M.OS.kept)), lv = M.lamVec(M.VS.kept), lo = M.lamVec(M.OS.kept), rnd = rng(seed);
-    const cx = cand.map((c) => ({ xv: M.F(c, M.VS.kept), xo: M.F(c, M.OS.kept), xh: [0, 1, 2, 3].map((h) => M.F(c, M.OS.kept, M.dH(c, h))), tv: Math.max(c.tvl, 1e5), f: c.off ? fo : 1 }));
+    const cx = cand.map((c) => ({ xv: M.F(c, M.VS.kept), xo: M.F(c, M.OS.kept), xh: [0, 1, 2, 3].map((h) => M.F(c, M.OS.kept, M.dH(c, h))), tv: Math.max(c.tvl, 1e5) }));
     const rk = [0, 1, 2, 3].map(() => cand.map(() => [])), est = cand.map(() => []), cv = [], co = [];
     for (let b = 0; b < B; b++) {
       const iv = Array.from({ length: comps.length }, () => Math.floor(rnd() * comps.length)), io = Array.from({ length: pool.length }, () => Math.floor(rnd() * pool.length));
       const vb = ridge(iv.map((i) => Xv[i]), iv.map((i) => M.yC[i]), lv).b, ob = logit(io.map((i) => Xo[i]), io.map((i) => M.yP[i]), lo); cv.push(vb); co.push(ob);
-      const im = [0, 1, 2, 3].map((h) => cx.map((c) => { const F0 = sig(dot(ob, c.xo)); return Math.exp(dot(vb, c.xv)) * c.tv * Math.min(1, Math.max(0, (sig(dot(ob, c.xh[h])) - F0) / (1 - F0 + 1e-9))) * c.f; }));
+      const im = [0, 1, 2, 3].map((h) => cx.map((c) => { const F0 = sig(dot(ob, c.xo)); return Math.exp(dot(vb, c.xv)) * c.tv * Math.min(1, Math.max(0, (sig(dot(ob, c.xh[h])) - F0) / (1 - F0 + 1e-9))); }));
       im.forEach((arr, h) => arr.map((_, i) => i).sort((a, c) => arr[c] - arr[a] || a - c).forEach((i, r) => rk[h][i].push(r + 1)));
       im[hd].forEach((v, i) => est[i].push(v));
     }
