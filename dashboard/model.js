@@ -1,6 +1,6 @@
 // One model file: main.ts (Node) and the dashboard (browser) both run THIS code, so the page can refit and re-price every row.
 (function (root, factory) { const api = factory(); if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.RadarModel = api; })(typeof self !== 'undefined' ? self : globalThis, function () {
-  const ORDER = ['size', 'rev', 'age', 'growth', 'chains', 'cat'], LAM = { size: 1, rev: 2, age: 1, growth: 4, chains: 2, cat: 8 };
+  const ORDER = ['size', 'rev', 'age', 'growth', 'chains', 'catshare', 'cat'], LAM = { size: 1, rev: 2, age: 1, growth: 4, chains: 2, catshare: 1, cat: 8 };
   const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
   const q = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.max(0, Math.round(p * (s.length - 1))))]; };
   const sig = (z) => 1 / (1 + Math.exp(-z));
@@ -44,6 +44,10 @@
     const { comps, pool } = data, SB = o.signB ?? 100, cc = {};
     for (const p of comps) cc[p.cat] = (cc[p.cat] || 0) + 1;
     const cats = Object.keys(cc).filter((c) => cc[c] >= 6).sort();
+    const CS = {}, CN = {}; for (const p of pool) { CS[p.cat] = (CS[p.cat] || 0) + p.tok; CN[p.cat] = (CN[p.cat] || 0) + 1; }
+    const base0 = pool.reduce((a, p) => a + p.tok, 0) / pool.length, Amax = Math.max(...pool.map((p) => p.age));
+    // shrunk share of the category's peers that record a token, leaving the protocol itself out
+    const csh = (p) => { const s = ((CS[p.cat] || 0) - (p.tok || 0) + 8 * base0) / ((CN[p.cat] || 0) - 1 + 8), c = Math.min(0.98, Math.max(0.02, s)); return Math.log(c / (1 - c)); };
     const F = (p, terms, dA = 0) => {
       const x = [1];
       for (const t of ORDER) if (terms.includes(t)) {
@@ -52,6 +56,7 @@
         if (t === 'age') x.push(Math.log(1 + Math.max(0, p.age + dA)));
         if (t === 'growth') x.push(Math.max(-30, Math.min(30, p.ch7)) / 10);
         if (t === 'chains') x.push(Math.log(1 + p.nch));
+        if (t === 'catshare') x.push(csh(p));
         if (t === 'cat') for (const c of cats) x.push(p.cat === c ? 1 : 0);
       }
       return x;
@@ -93,7 +98,7 @@
       return { kept, rows, base };
     }
     const VS = o.fixed ? { kept: o.fixed.v, rows: [] } : select(['size', ...(revOK ? ['rev'] : []), 'cat', 'age', 'growth'], (t) => { const e = evalValue(t); return [miss(e.loo), miss(e.wf)]; }, 'v', []);
-    const OS = o.fixed ? { kept: o.fixed.o, rows: [] } : select(['size', ...(revOK ? ['rev'] : []), 'growth', 'chains', 'cat'], (t) => evalOdds(t), 'o', ['age']);
+    const OS = o.fixed ? { kept: o.fixed.o, rows: [] } : select(['size', ...(revOK ? ['rev'] : []), 'growth', 'chains', 'catshare', 'cat'], (t) => evalOdds(t), 'o', ['age']);
     const V = evalValue(VS.kept), ob = logit(pool.map((p) => F(p, OS.kept)), yP, lamVec(OS.kept)), baseRate = yP.reduce((a, b) => a + b, 0) / yP.length;
 
     // printed range: leave-one-out quantiles, widened only if the first half of walk-forward misses, then tested on the second half
@@ -114,25 +119,27 @@
       const pv = evalValue(VS.kept, shuf(yC, 11)), po = evalOdds(OS.kept, shuf(yP, 12));
       placebo = { valueLoo: miss(pv.loo), valueWf: miss(pv.wf), oddsCv: po[0], oddsWf: po[1] };
     }
-    const price = (p, off) => {
+    // windows: 1, 2, 3 years, and "lifetime" = until the oldest cohort's age (how long peers were observed)
+    const dH = (p, h) => (h < 3 ? h + 1 : Math.max(0, Amax - p.age));
+    const price = (p, f = 1) => {
       const xv = F(p, VS.kept), mult = Math.exp(dot(V.b, xv)), ifL = mult * Math.max(p.tvl, 1e5), xo = F(p, OS.kept), F0 = sig(dot(ob, xo));
-      const odds = [1, 2, 3].map((h) => Math.min(1, Math.max(0, (sig(dot(ob, F(p, OS.kept, h))) - F0) / (1 - F0 + 1e-9))) * (off ? 0.5 : 1));
+      const odds = [0, 1, 2, 3].map((h) => Math.min(1, Math.max(0, (sig(dot(ob, F(p, OS.kept, dH(p, h)))) - F0) / (1 - F0 + 1e-9))) * f);
       return { mult, ifL, F0, odds, xv, xo };
     };
-    return { cats, names, F, lamVec, span, yv, evalValue, VS, OS, V, ob, baseRate, Q, Q0, interval, OH, placebo, price, revOK, yC, yP };
+    return { cats, names, F, lamVec, span, yv, evalValue, VS, OS, V, ob, baseRate, Q, Q0, interval, OH, placebo, price, revOK, yC, yP, Amax, dH };
   }
 
-  // bootstrap refits: rank range per launch window, estimation range, coefficient standard errors
-  function boot(M, data, B, seed) {
+  // bootstrap refits: rank range per window, estimation range (window hd), coefficient standard errors
+  function boot(M, data, B, seed, fo, hd) {
     const { comps, pool, cand } = data, Xv = comps.map((p) => M.F(p, M.VS.kept)), Xo = pool.map((p) => M.F(p, M.OS.kept)), lv = M.lamVec(M.VS.kept), lo = M.lamVec(M.OS.kept), rnd = rng(seed);
-    const cx = cand.map((c) => ({ xv: M.F(c, M.VS.kept), xo: M.F(c, M.OS.kept), xh: [1, 2, 3].map((h) => M.F(c, M.OS.kept, h)), tv: Math.max(c.tvl, 1e5), f: c.off ? 0.5 : 1 }));
-    const rk = [0, 1, 2].map(() => cand.map(() => [])), est = cand.map(() => []), cv = [], co = [];
+    const cx = cand.map((c) => ({ xv: M.F(c, M.VS.kept), xo: M.F(c, M.OS.kept), xh: [0, 1, 2, 3].map((h) => M.F(c, M.OS.kept, M.dH(c, h))), tv: Math.max(c.tvl, 1e5), f: c.off ? fo : 1 }));
+    const rk = [0, 1, 2, 3].map(() => cand.map(() => [])), est = cand.map(() => []), cv = [], co = [];
     for (let b = 0; b < B; b++) {
       const iv = Array.from({ length: comps.length }, () => Math.floor(rnd() * comps.length)), io = Array.from({ length: pool.length }, () => Math.floor(rnd() * pool.length));
       const vb = ridge(iv.map((i) => Xv[i]), iv.map((i) => M.yC[i]), lv).b, ob = logit(io.map((i) => Xo[i]), io.map((i) => M.yP[i]), lo); cv.push(vb); co.push(ob);
-      const im = [0, 1, 2].map((h) => cx.map((c) => { const F0 = sig(dot(ob, c.xo)); return Math.exp(dot(vb, c.xv)) * c.tv * Math.min(1, Math.max(0, (sig(dot(ob, c.xh[h])) - F0) / (1 - F0 + 1e-9))) * c.f; }));
+      const im = [0, 1, 2, 3].map((h) => cx.map((c) => { const F0 = sig(dot(ob, c.xo)); return Math.exp(dot(vb, c.xv)) * c.tv * Math.min(1, Math.max(0, (sig(dot(ob, c.xh[h])) - F0) / (1 - F0 + 1e-9))) * c.f; }));
       im.forEach((arr, h) => arr.map((_, i) => i).sort((a, c) => arr[c] - arr[a] || a - c).forEach((i, r) => rk[h][i].push(r + 1)));
-      im[1].forEach((v, i) => est[i].push(v));
+      im[hd].forEach((v, i) => est[i].push(v));
     }
     const coefs = (terms, e, s) => M.names(terms).map((n, j) => ({ name: n, est: e[j], se: sd(s.map((r) => r[j])) }));
     return { rk, est, B, value: coefs(M.VS.kept, M.V.b, cv), odds: coefs(M.OS.kept, M.ob, co) };

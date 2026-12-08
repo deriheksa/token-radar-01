@@ -62,7 +62,9 @@ const compsP = ps.filter((p) => p.tok && p.mcap > 0 && p.tvl > 0 && !isWrap(p) &
 const poolP = ps.filter((p) => !isWrap(p) && !isBridge(p) && !isCex(p) && !isVer(p)).sort(oldest);
 const candP = ps.filter((p) => ['ranked', 'offlist'].includes(gOf.get(p.slug)!)).sort(oldest);
 const data = { comps: compsP.map((p) => D(p, 'mcap', p.mcap)), pool: poolP.map((p) => D(p, 'tok', p.tok ? 1 : 0)), cand: candP.map((p) => D(p, 'off', gOf.get(p.slug) === 'offlist' ? 1 : 0)) };
-const M = RM.run(data), bt = RM.boot(M, data, 200, 20261114);
+const HD = 3; // default window: lifetime, i.e. until the oldest cohort's age (the leaders' reading of the odds)
+const OFF = 0.5; // off-list odds factor, fixed (light variant: the snapshot has no parent table to fit it from)
+const M = RM.run(data), bt = RM.boot(M, data, 200, 20261114, OFF, HD);
 const rnk = (a: number[]) => { const o = a.map((v, i) => [v, i]).sort((x, y) => x[0] - y[0]), r = Array(a.length).fill(0); for (let i = 0; i < o.length;) { let k = i; while (k + 1 < o.length && o[k + 1][0] === o[i][0]) k++; for (let m = i; m <= k; m++) r[o[m][1]] = (i + k) / 2; i = k + 1; } return r; };
 const spearman = (a: number[], b: number[]) => { const x = rnk(a), y = rnk(b), mx = x.reduce((s, v) => s + v, 0) / x.length, my = y.reduce((s, v) => s + v, 0) / y.length; let n = 0, dx = 0, dy = 0; x.forEach((v, i) => { n += (v - mx) * (y[i] - my); dx += (v - mx) ** 2; dy += (y[i] - my) ** 2; }); return n / Math.sqrt(dx * dy || 1); };
 
@@ -120,24 +122,24 @@ function plan(p: P) {
 const bsz = M.evalValue(['size']).b, medMult = Math.exp(RM.q(M.yC, 0.5));
 const stdSize = (p: any) => Math.log(Math.max(p.tvl, 1e5) / 1e7), stdAge = (p: any) => Math.log(1 + p.age);
 const raws = candP.map((p, i) => {
-  const c: any = data.cand[i], pr = M.price(c, c.off), implied = pr.ifL * pr.odds[1], tv = Math.max(p.tvl, 1e5);
-  const alt = { flat: medMult * tv * pr.odds[1], size: Math.exp(RM.dot(bsz, M.F(c, ['size']))) * tv * pr.odds[1] }, all3 = [implied, alt.flat, alt.size];
+  const c: any = data.cand[i], pr = M.price(c, c.off ? OFF : 1), implied = pr.ifL * pr.odds[HD], tv = Math.max(p.tvl, 1e5);
+  const alt = { flat: medMult * tv * pr.odds[HD], size: Math.exp(RM.dot(bsz, M.F(c, ['size']))) * tv * pr.odds[HD] }, all3 = [implied, alt.flat, alt.size];
   const contrib = M.VS.kept.map((t: string) => { const [a, e] = M.span(M.VS.kept, t); return { term: t, mult: Math.exp(pr.xv.slice(a, e).reduce((s: number, v: number, k: number) => s + v * M.V.b[a + k], 0)) }; });
   const peers = compsP.map((cp, k) => ({ cp, k, d: (stdSize(data.comps[k]) - stdSize(c)) ** 2 + (stdAge(data.comps[k]) - stdAge(c)) ** 2 + (cp.cat === p.cat ? 0 : 1) })).sort((a, b) => a.d - b.d).slice(0, 6)
     .map(({ cp, k }) => ({ name: cp.name, cat: cp.cat, tvl: cp.tvl, mcap: cp.mcap, mult: +(cp.mcap / Math.max(cp.tvl, 1e5)).toFixed(2), held: Math.round(Math.exp(M.yC[k] - M.V.loo[k]) * Math.max(cp.tvl, 1e5)), miss: +Math.exp(Math.abs(M.V.loo[k])).toFixed(2) }));
   const f = plan(p), ageD = p.age * 365, off = !!c.off;
-  const flags = [p.tvl <= 0 ? 'no TVL recorded, valued at the $0.1M floor' : '', p.tvl > 0 && p.tvl < 1e7 ? 'thin TVL: a small deposit moves your share a lot' : '', ageD < 60 ? 'listed under 60 days ago' : '', !p.listed ? `no listing date reported; age set to the median ${medAge.toFixed(1)} years for the model` : '', off ? `parent ${p.parent} already has a token; odds halved (assumption)` : '', Math.max(...all3) / Math.min(...all3) > 2 ? 'the three models disagree by more than 2x' : '', p.ch7 < ch7q05 ? 'TVL fell more than at 95% of protocols this week' : ''].filter(Boolean);
+  const flags = [p.tvl <= 0 ? 'no TVL recorded, valued at the $0.1M floor' : '', p.tvl > 0 && p.tvl < 1e7 ? 'thin TVL: a small deposit moves your share a lot' : '', ageD < 60 ? 'listed under 60 days ago' : '', !p.listed ? `no listing date reported; age set to the median ${medAge.toFixed(1)} years for the model` : '', off ? `parent ${p.parent} already has a token; odds x${OFF.toFixed(2)} (fixed factor)` : '', Math.max(...all3) / Math.min(...all3) > 2 ? 'the three models disagree by more than 2x' : '', p.ch7 < ch7q05 ? 'TVL fell more than at 95% of protocols this week' : ''].filter(Boolean);
   return { p, c, pr, implied, alt, all3, contrib, peers, f, flags, off, ageD };
 });
-const ordH = [0, 1, 2].map((h) => raws.map((_, i) => i).sort((a, b) => raws[b].pr.ifL * raws[b].pr.odds[h] - raws[a].pr.ifL * raws[a].pr.odds[h] || a - b));
-const rkH = [0, 1, 2].map((h) => { const r = Array(raws.length).fill(0); ordH[h].forEach((i, k) => (r[i] = k + 1)); return r; });
+const ordH = [0, 1, 2, 3].map((h) => raws.map((_, i) => i).sort((a, b) => raws[b].pr.ifL * raws[b].pr.odds[h] - raws[a].pr.ifL * raws[a].pr.odds[h] || a - b));
+const rkH = [0, 1, 2, 3].map((h) => { const r = Array(raws.length).fill(0); ordH[h].forEach((i, k) => (r[i] = k + 1)); return r; });
 const rows = raws.map((x, i) => {
   const { p, pr, implied, alt, all3 } = x, e = (v: number) => Math.round(implied * Math.exp(v));
   return {
     ci: i, slug: p.slug, name: p.name, cat: p.cat, chains: p.chains, tvl: p.tvl, ch7: p.ch7, ageDays: Math.round(x.ageD), listed: p.listed ? new Date(p.listed * 1000).toISOString().slice(0, 10) : 'unknown',
     tier: watch.has(p.slug) ? 'watchlist' : x.off ? 'off-list' : p.tvl < 5e7 ? 'early' : 'main', multiple: +pr.mult.toFixed(4), ifLaunch: Math.round(pr.ifL), p0: +pr.F0.toFixed(4), oddsH: pr.odds.map((o: number) => +o.toPrecision(9)),
-    odds: +pr.odds[1].toPrecision(9), implied: Math.round(implied), implied_value_usd: Math.max(1, Math.round(implied)), farm_steps: x.f.steps.map((s: any) => `${s.t}: ${s.d} Cost: ${s.cn}. Time: ${s.tn}.`), p10: e(M.Q[0]), p25: e(M.Q[1]), p75: e(M.Q[2]), p90: e(M.Q[3]),
-    rkH: [0, 1, 2].map((h) => rkH[h][i]), rLo: [0, 1, 2].map((h) => RM.q(bt.rk[h][i], 0.05)), rHi: [0, 1, 2].map((h) => RM.q(bt.rk[h][i], 0.95)), est: [Math.round(RM.q(bt.est[i], 0.05)), Math.round(RM.q(bt.est[i], 0.95))],
+    odds: +pr.odds[HD].toPrecision(9), implied: Math.round(implied), implied_value_usd: Math.max(1, Math.round(implied)), farm_steps: x.f.steps.map((s: any) => `${s.t}: ${s.d} Cost: ${s.cn}. Time: ${s.tn}.`), p10: e(M.Q[0]), p25: e(M.Q[1]), p75: e(M.Q[2]), p90: e(M.Q[3]),
+    rkH: [0, 1, 2, 3].map((h) => rkH[h][i]), rLo: [0, 1, 2, 3].map((h) => RM.q(bt.rk[h][i], 0.05)), rHi: [0, 1, 2, 3].map((h) => RM.q(bt.rk[h][i], 0.95)), est: [Math.round(RM.q(bt.est[i], 0.05)), Math.round(RM.q(bt.est[i], 0.95))],
     alt: { flat: Math.round(alt.flat), size: Math.round(alt.size) }, spread: +(Math.max(...all3) / Math.min(...all3)).toFixed(2), contrib: x.contrib, peers: x.peers, flags: x.flags, family: x.f.fam, familyLabel: LABEL[x.f.fam], gas: x.f.gas, steps: x.f.steps,
   };
 }).sort((a, b) => b.implied - a.implied || a.slug.localeCompare(b.slug)).map((r, i) => ({ rank: i + 1, ...r }));
@@ -148,20 +150,20 @@ const chk = (kind: string, name: string, pass: boolean, detail: string) => audit
 const counts: Record<string, number> = {}; for (const l of ledger) counts[l.g] = (counts[l.g] ?? 0) + 1;
 const fin = (v: any): boolean => (typeof v === 'number' ? Number.isFinite(v) : Array.isArray(v) ? v.every(fin) : v && typeof v === 'object' ? Object.values(v).every(fin) : true);
 const light = RM.run(data, { fixed: { v: M.VS.kept, o: M.OS.kept }, light: true });
-let maxDiff = 0; candP.forEach((_, i) => { const c: any = data.cand[i], a = M.price(c, c.off), b = light.price(c, c.off); maxDiff = Math.max(maxDiff, Math.abs(a.ifL * a.odds[1] - b.ifL * b.odds[1]) / Math.max(1, a.ifL * a.odds[1])); });
-const S0 = { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: 1, rule: 'std', Q1: M.Q[1] };
+let maxDiff = 0; candP.forEach((_, i) => { const c: any = data.cand[i], a = M.price(c, c.off ? OFF : 1), b = light.price(c, c.off ? OFF : 1); maxDiff = Math.max(maxDiff, Math.abs(a.ifL * a.odds[HD] - b.ifL * b.odds[HD]) / Math.max(1, a.ifL * a.odds[HD])); });
+const S0 = { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: HD, rule: 'std', Q1: M.Q[1] };
 const nFarm = rows.filter((r) => RM.econ(r, S0).v === 'FARM').length;
 const agreeF = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.flat)), agreeS = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.size));
-const rankBand = RM.q(rows.map((r) => r.rHi[1] - r.rLo[1]), 0.5), wfMiss = RM.miss(M.V.wf), looMiss = RM.miss(M.V.loo), flatRow = M.VS.rows[0], tdAge = M.OS.rows.find((r: any) => r.term === 'age');
+const rankBand = RM.q(rows.map((r) => r.rHi[HD] - r.rLo[HD]), 0.5), wfMiss = RM.miss(M.V.wf), looMiss = RM.miss(M.V.loo), flatRow = M.VS.rows[0], tdAge = M.OS.rows.find((r: any) => r.term === 'age');
 const ageCoef = bt.odds.find((c: any) => c.name === 'age'), lastO = M.OS.rows.filter((r: any) => r.kept).at(-1);
 chk('invariant', 'Ledger partition', Object.values(counts).reduce((a, b) => a + b, 0) === ps.length && ledger.length === ps.length, `${ledger.length} of ${ps.length} protocols, each in exactly one group`);
 chk('invariant', 'Unique slugs', ps.length === new Set(ps.map((p) => p.slug)).size, 'no duplicate protocol ids');
 chk('invariant', 'Ranks in order', rows.every((r, i) => r.rank === i + 1 && (i === 0 || r.implied <= rows[i - 1].implied)), `ranks 1-${rows.length}, implied value never rises`);
-chk('invariant', 'Implied = launch value x odds', rows.every((r) => Math.abs(r.ifLaunch * r.oddsH[1] - r.implied) <= Math.max(2, r.implied * 1e-3)), 'recomputed for every row');
+chk('invariant', 'Implied = launch value x odds', rows.every((r) => Math.abs(r.ifLaunch * r.oddsH[HD] - r.implied) <= Math.max(2, r.implied * 1e-3)), 'recomputed for every row');
 chk('invariant', 'All figures finite', fin(rows) && fin(M.Q) && fin(bt.value) && fin(bt.odds), 'no NaN or Infinity in rows, range or coefficients');
-chk('invariant', 'Odds are probabilities and grow with the window', rows.every((r) => r.oddsH.every((o: number) => o >= 0 && o <= 1) && r.oddsH[0] <= r.oddsH[1] + 1e-9 && r.oddsH[1] <= r.oddsH[2] + 1e-9), '0-1 range, 1y <= 2y <= 3y');
+chk('invariant', 'Odds are probabilities and grow with the window', rows.every((r) => r.oddsH.every((o: number) => o >= 0 && o <= 1) && r.oddsH[0] <= r.oddsH[1] + 1e-9 && r.oddsH[1] <= r.oddsH[2] + 1e-9), '0-1 range, 1y <= 2y <= 3y (lifetime depends on age)');
 chk('invariant', 'Range is ordered', rows.every((r) => r.p10 <= r.p25 && r.p25 <= r.implied && r.implied <= r.p75 && r.p75 <= r.p90), 'P10 <= P25 <= implied <= P75 <= P90 on every row');
-chk('invariant', 'Rank band holds the rank (90%+ of rows)', rows.filter((r) => r.rLo[1] <= r.rank && r.rHi[1] >= r.rank).length >= rows.length * 0.9, 'the bootstrap rank band includes the point rank');
+chk('invariant', 'Rank band holds the rank (90%+ of rows)', rows.filter((r) => r.rLo[HD] <= r.rank && r.rHi[HD] >= r.rank).length >= rows.length * 0.9, 'the bootstrap rank band includes the point rank');
 chk('invariant', 'Watchlist covered', [...watch].every((s) => rows.some((r) => r.slug === s)), `${rows.filter((r) => watch.has(r.slug)).length} of ${watch.size} watchlist protocols are ranked`);
 chk('invariant', 'Costed, timed plan on every row', rows.every((r) => r.steps.length === 10 && r.steps.every((s: any) => s.cn && s.tn)), `${rows.length} rows, 10 steps each with a cost and a time`);
 chk('invariant', 'Browser refit reproduces main.ts', maxDiff < 1e-9, `re-fitting with the kept terms reproduces all ${rows.length} prices (max relative difference ${maxDiff.toExponential(1)})`);
@@ -175,21 +177,21 @@ chk('statistical', 'Placebo: shuffled caps do not beat the flat multiple', M.pla
 chk('statistical', 'Placebo: shuffled labels do not beat the base rate', M.placebo.oddsCv >= M.OS.rows[0].a * 0.99, `shuffled-label Brier ${M.placebo.oddsCv.toFixed(3)} vs base rate ${M.OS.rows[0].a.toFixed(3)}`);
 chk('statistical', 'Ranking is stable under refits', rankBand <= rows.length * 0.25, `median 90% rank band is ${rankBand} places wide across ${bt.B} refits`);
 chk('statistical', 'Ranking agrees with simpler models', agreeF >= 0.5 && agreeS >= 0.5, `Spearman vs flat-multiple model ${agreeF.toFixed(2)}, vs size-only model ${agreeS.toFixed(2)}`);
-chk('info', 'FARM is selective at the default ticket', nFarm <= rows.length * 0.35, `${nFarm} of ${rows.length} rows are FARM at the plan-size ticket (0.02% of TVL, $1K-$10K), 7% dropped, 12 weeks, 2-year window, Standard rule`);
+chk('info', 'FARM is selective at the default ticket', nFarm <= rows.length * 0.35, `${nFarm} of ${rows.length} rows are FARM at the plan-size ticket (0.02% of TVL, $1K-$10K), 7% dropped, 12 weeks, lifetime window, Standard rule`);
 const dq = { noTvl: ps.filter((p) => p.tvl <= 0).length, noCategory: raw.filter((r) => !r.category).length, noChains: ps.filter((p) => !p.chains.length).length, noListedDate: noListed, duplicateSlugs: ps.length - new Set(ps.map((p) => p.slug)).size, tokenNoUsableCap: ps.filter((p) => p.tok && !(p.mcap > 0)).length, pricedComps: compsP.length, revenueUsed: M.revOK };
 const sha = createHash('sha256').update(readFileSync(import.meta.filename)).digest('hex'), shaM = createHash('sha256').update(readFileSync('dashboard/model.js')).digest('hex');
 const edges = [0, 1, 2, 3, 5, 1e9], recordByAge = edges.slice(0, -1).map((lo, i) => { const sub = poolP.filter((p) => p.age >= lo && p.age < edges[i + 1]); return { lo, hi: edges[i + 1] > 1e8 ? null : edges[i + 1], n: sub.length, tok: sub.filter((p) => p.tok).length }; });
 const enc = (d: any, k: string) => [d.tvl, d.ch7, d.age, d.cat, d.nch, d.rev, d[k]];
 const board = {
   meta: {
-    asOf: asOfStr, model: 'radar-4', recordByAge, nTotal: ps.length, counts, sha, shaModel: shaM, baseRate: M.baseRate, nComps: compsP.length, nPool: poolP.length, dq, audit, rankBand, totalImplied: rows.reduce((a, r) => a + r.implied, 0),
+    asOf: asOfStr, model: 'radar-4', Amax: M.Amax, offFactor: OFF, recordByAge, nTotal: ps.length, counts, sha, shaModel: shaM, baseRate: M.baseRate, nComps: compsP.length, nPool: poolP.length, dq, audit, rankBand, totalImplied: rows.reduce((a, r) => a + r.implied, 0),
     watch: { total: watch.size, ranked: rows.filter((r) => watch.has(r.slug)).length },
     value: { rows: M.VS.rows, kept: M.VS.kept, nTerms: M.VS.rows.length - 1, missLoo: looMiss, missWf: wfMiss, flatLoo: flatRow.a, flatWf: flatRow.b },
     odds: { rows: M.OS.rows, kept: M.OS.kept, nTerms: M.OS.rows.length - 1, baseCv: M.OS.rows[0].a, baseWf: M.OS.rows[0].b, brierCv: M.OS.base[0], brierWf: M.OS.base[1] },
     interval: { quantiles: M.Q, raw: M.Q0, ...M.interval }, oddsHeldOut: M.OH, placebo: M.placebo, boot: { B: bt.B, value: bt.value, odds: bt.odds }, spearman: { flat: agreeF, size: agreeS },
-    assume: { gas: GAS, tbill: TBILL, offListOddsFactor: 0.5, ch7q05, medianAgeYears: +medAge.toFixed(2), defaults: { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: 1, rule: 'std' }, note: `Gas per transaction, the T-bill rate, the drop share and the off-list factor are assumptions, not snapshot data. Calibrated on the 2026-11-14 snapshot: the ticket is a plan size (0.02% of TVL, $1K-$10K), the drop share is 7% of the token value, the T-bill stays 4% and gas stays the per-chain table, so FARM is ${nFarm} of ${rows.length} rows at the defaults. The off-list factor is a fixed x0.5: the snapshot carries no parent data, so 0 rows are off-list. Protocols with no listing date use the median dated age for the model and show the date as unknown.` },
+    assume: { gas: GAS, tbill: TBILL, offListOddsFactor: OFF, ch7q05, medianAgeYears: +medAge.toFixed(2), defaults: { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: HD, rule: 'std' }, note: `Gas per transaction, the T-bill rate, the drop share and the off-list factor are assumptions, not snapshot data. Calibrated on the 2026-11-14 snapshot: the ticket is a plan size (0.02% of TVL, $1K-$10K), the drop share is 7% of the token value, the T-bill stays 4% and gas stays the per-chain table, so FARM is ${nFarm} of ${rows.length} rows at the defaults. The off-list factor is a fixed x0.5: the snapshot carries no parent data, so 0 rows are off-list. Protocols with no listing date use the median dated age for the model and show the date as unknown.` },
   },
-  train: { cats: M.cats, comps: data.comps.map((d: any) => enc(d, 'mcap')), pool: data.pool.map((d: any) => enc(d, 'tok')), cand: data.cand.map((d: any) => enc(d, 'off')), keptV: M.VS.kept, keptO: M.OS.kept },
+  train: { factor: OFF, cats: M.cats, comps: data.comps.map((d: any) => enc(d, 'mcap')), pool: data.pool.map((d: any) => enc(d, 'tok')), cand: data.cand.map((d: any) => enc(d, 'off')), keptV: M.VS.kept, keptO: M.OS.kept },
   tokens: compsP.map((p, k) => ({ slug: p.slug, name: p.name, cat: p.cat, tvl: p.tvl, mcap: p.mcap, mult: +(p.mcap / Math.max(p.tvl, 1e5)).toFixed(3), held: Math.round(Math.exp(M.yC[k] - M.V.loo[k]) * Math.max(p.tvl, 1e5)), miss: +Math.exp(Math.abs(M.V.loo[k])).toFixed(3) })),
   rows, ledger,
 };
