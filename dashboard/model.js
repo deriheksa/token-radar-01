@@ -138,14 +138,16 @@
     return { rk, est, B, value: coefs(M.VS.kept, M.V.b, cv), odds: coefs(M.OS.kept, M.ob, co) };
   }
 
-  // ticket economics, shared by the board, the detail page and the audit
+  // ticket economics. net = drop - fees (what the leaders print); the T-bill is a benchmark, not a deduction.
+  // rule 'std': FARM = net beats the T-bill and clears the $/hour bar. rule 'strict': profit over the T-bill even at the P25 value.
   const GRID = [50, 100, 250, 500, 1e3, 2e3, 5e3, 1e4, 2.5e4, 5e4, 1e5, 2.5e5, 1e6];
   function econ(r, s) {
-    const D = Math.max(s.D === 'pct' ? r.tvl * 2e-4 : +s.D, 1), el = D * s.elig, sh = el / (r.tvl + el), impl = r.ifLaunch * r.oddsH[s.H];
+    const D = Math.max(s.D === 'plan' ? Math.min(1e4, Math.max(1e3, r.tvl * 2e-4)) : +s.D, 1), el = D * s.elig, sh = el / (r.tvl + el), impl = r.ifLaunch * r.oddsH[s.H];
     const gas = r.gas * s.gasX, fees = r.steps.reduce((a, t) => a + (t.tx + t.pw * s.wk) * gas + (t.fx || 0), 0), hours = r.steps.reduce((a, t) => a + t.h + t.hw * s.wk, 0), tb = (D * s.tbill * s.wk) / 52;
-    const reward = (impl * s.share * sh) / 100, low = (impl * Math.exp(s.Q1) * s.share * sh) / 100, net = reward - fees - tb, netLow = low - fees - tb, rate = net / hours;
-    const v = net <= 0 ? 'SKIP' : netLow > 0 && rate >= s.hr ? 'FARM' : 'THIN', cost = fees + tb;
-    return { D, sh, impl, reward, low, fees, tb, hours, net, netLow, rate, v, cost, beShare: (cost / (impl * sh || 1e-12)) * 100, beOdds: cost / ((r.ifLaunch * s.share * sh) / 100 || 1e-12) };
+    const reward = (impl * s.share * sh) / 100, low = (impl * Math.exp(s.Q1) * s.share * sh) / 100, net = reward - fees, netLow = low - fees, ex = net - tb, rate = net / hours, rateX = ex / hours;
+    const v = s.rule === 'strict' ? (ex <= 0 ? 'SKIP' : netLow - tb > 0 && rateX >= s.hr ? 'FARM' : 'THIN') : net <= 0 ? 'SKIP' : net > tb && rate >= s.hr ? 'FARM' : 'THIN';
+    const dn = impl * sh || 1e-12, dnO = (r.ifLaunch * s.share * sh) / 100 || 1e-12;
+    return { D, sh, impl, reward, low, fees, tb, hours, net, netLow, ex, rate, rateX, v, cost: fees + tb, beShare: (fees / dn) * 100, beShareTb: ((fees + tb) / dn) * 100, beOdds: fees / dnO, beOddsTb: (fees + tb) / dnO };
   }
   const payFrom = (r, s) => { for (const d of GRID) if (econ(r, { ...s, D: d }).v === 'FARM') return d; return null; };
   const clearsHr = (r, s) => { for (const d of GRID) { const e = econ(r, { ...s, D: d }); if (e.net > 0 && e.rate >= s.hr) return d; } return null; };
