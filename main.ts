@@ -197,7 +197,7 @@ const edges = [0, 1, 2, 3, 5, 1e9], recordByAge = edges.slice(0, -1).map((lo, i)
 const enc = (d: any, k: string) => [d.tvl, d.ch7, d.age, d.cat, d.nch, d.rev, d[k]];
 const board = {
   meta: {
-    asOf: asOfStr, model: 'radar-4', Amax: M.Amax, offFactor: OFF, offParents: ledger.filter((l) => l.g === 'offlist').slice(0, 80).map((l) => ({ child: l.name, rule: l.r })), recordByAge, nTotal: ps.length, counts, sha, shaModel: shaM, baseRate: M.baseRate, nComps: compsP.length, nPool: poolP.length, dq, audit, rankBand, totalImplied: rows.reduce((a, r) => a + r.implied, 0),
+    asOf: asOfStr, model: 'radar-5', Amax: M.Amax, offFactor: OFF, offParents: ledger.filter((l) => l.g === 'offlist').slice(0, 80).map((l) => ({ child: l.name, rule: l.r })), recordByAge, nTotal: ps.length, counts, sha, shaModel: shaM, baseRate: M.baseRate, nComps: compsP.length, nPool: poolP.length, dq, audit, rankBand, totalImplied: rows.reduce((a, r) => a + r.implied, 0),
     watch: { total: watch.size, ranked: rows.filter((r) => watch.has(r.slug)).length },
     value: { rows: M.VS.rows, kept: M.VS.kept, nTerms: M.VS.rows.length - 1, missLoo: looMiss, missWf: wfMiss, flatLoo: flatRow.a, flatWf: flatRow.b },
     odds: { rows: M.OS.rows, kept: M.OS.kept, nTerms: M.OS.rows.length - 1, baseCv: M.OS.rows[0].a, baseWf: M.OS.rows[0].b, brierCv: M.OS.base[0], brierWf: M.OS.base[1] },
