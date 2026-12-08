@@ -152,44 +152,90 @@ const rows = raws.map((x, i) => {
   };
 }).sort((a, b) => b.implied - a.implied || a.slug.localeCompare(b.slug)).map((r, i) => ({ rank: i + 1, ...r }));
 
-// ---- 6. Self-audit: invariants, statistical tests, placebo tests. Every result is shown on the page. ----
-const audit: { id: string; kind: string; name: string; pass: boolean; detail: string }[] = [];
-const chk = (kind: string, name: string, pass: boolean, detail: string) => audit.push({ id: `A${audit.length + 1}`, kind, name, pass: !!pass, detail });
-const counts: Record<string, number> = {}; for (const l of ledger) counts[l.g] = (counts[l.g] ?? 0) + 1;
-const fin = (v: any): boolean => (typeof v === 'number' ? Number.isFinite(v) : Array.isArray(v) ? v.every(fin) : v && typeof v === 'object' ? Object.values(v).every(fin) : true);
-const light = RM.run(data, { fixed: { v: M.VS.kept, o: M.OS.kept }, light: true });
-let maxDiff = 0; candP.forEach((_, i) => { const c: any = data.cand[i], a = M.price(c), b = light.price(c); maxDiff = Math.max(maxDiff, Math.abs(a.ifL * a.odds[HD] - b.ifL * b.odds[HD]) / Math.max(1, a.ifL * a.odds[HD])); });
-const S0 = { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: HD, rule: 'std', Q1: M.Q[1] };
-const nFarm = rows.filter((r) => RM.econ(r, S0).v === 'FARM').length;
-const agreeF = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.flat)), agreeS = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.size));
-const rankBand = RM.q(rows.map((r) => r.rHi[HD] - r.rLo[HD]), 0.5), wfMiss = RM.miss(M.V.wf), looMiss = RM.miss(M.V.loo), flatRow = M.VS.rows[0], tdAge = M.OS.rows.find((r: any) => r.term === 'age');
-const ageCoef = bt.odds.find((c: any) => c.name === 'age'), lastO = M.OS.rows.filter((r: any) => r.kept).at(-1);
-chk('invariant', 'Ledger partition', Object.values(counts).reduce((a, b) => a + b, 0) === ps.length && ledger.length === ps.length, `${ledger.length} of ${ps.length} protocols, each in exactly one group`);
-chk('invariant', 'Each token is one comparable', new Set(compsP.map((p) => tkey(p))).size === compsP.length, `${compsP.length} priced comparables, each a distinct token (no two share a symbol or gecko id)`);
-chk('invariant', 'Unique slugs', ps.length === new Set(ps.map((p) => p.slug)).size, 'no duplicate protocol ids');
-chk('invariant', 'Ranks in order', rows.every((r, i) => r.rank === i + 1 && (i === 0 || r.implied <= rows[i - 1].implied)), `ranks 1-${rows.length}, implied value never rises`);
-chk('invariant', 'Implied = launch value x odds', rows.every((r) => Math.abs(r.ifLaunch * r.oddsH[HD] - r.implied) <= Math.max(2, r.implied * 1e-3)), 'recomputed for every row');
-chk('invariant', 'All figures finite', fin(rows) && fin(M.Q) && fin(bt.value) && fin(bt.odds), 'no NaN or Infinity in rows, range or coefficients');
-chk('invariant', 'Odds are probabilities and grow with the window', rows.every((r) => r.oddsH.every((o: number) => o >= 0 && o <= 1) && r.oddsH[0] <= r.oddsH[1] + 1e-9 && r.oddsH[1] <= r.oddsH[2] + 1e-9), '0-1 range, 1y <= 2y <= 3y (lifetime depends on age)');
-chk('invariant', 'Range is ordered', rows.every((r) => r.p10 <= r.p25 && r.p25 <= r.implied && r.implied <= r.p75 && r.p75 <= r.p90), 'P10 <= P25 <= implied <= P75 <= P90 on every row');
-chk('invariant', 'Rank band holds the rank (90%+ of rows)', rows.filter((r) => r.rLo[HD] <= r.rank && r.rHi[HD] >= r.rank).length >= rows.length * 0.9, 'the bootstrap rank band includes the point rank');
-chk('invariant', 'Watchlist covered', [...watch].every((s) => rows.some((r) => r.slug === s)), `${rows.filter((r) => watch.has(r.slug)).length} of ${watch.size} watchlist protocols are ranked`);
-chk('invariant', 'Costed, timed plan on every row', rows.every((r) => r.steps.length === 10 && r.steps.every((s: any) => s.cn && s.tn)), `${rows.length} rows, 10 steps each with a cost and a time`);
-chk('invariant', 'Browser refit reproduces main.ts', maxDiff < 1e-9, `re-fitting with the kept terms reproduces all ${rows.length} prices (max relative difference ${maxDiff.toExponential(1)})`);
-chk('invariant', 'No token data leaks into pre-token features', candP.every((_, i) => !('mcap' in data.cand[i]) && !('tok' in data.cand[i])), 'candidate rows carry no market cap or token flag');
-chk('statistical', 'Value model beats the flat multiple (both tests)', looMiss < flatRow.a && wfMiss < flatRow.b, `leave-one-out x${looMiss.toFixed(2)} vs x${flatRow.a.toFixed(2)}; walk-forward x${wfMiss.toFixed(2)} vs x${flatRow.b.toFixed(2)}`);
-chk('statistical', 'Odds model beats the base rate (both tests)', lastO.a < M.OS.rows[0].a && lastO.b < M.OS.rows[0].b, `Brier ten-fold ${lastO.a.toFixed(3)} vs ${M.OS.rows[0].a.toFixed(3)}; walk-forward ${lastO.b.toFixed(3)} vs ${M.OS.rows[0].b.toFixed(3)}`);
-chk('statistical', 'Age raises token odds', !!ageCoef && ageCoef.est > 0 && (tdAge?.sign ?? 1) >= 0.9, `age coefficient ${ageCoef?.est.toFixed(2)} +/- ${ageCoef?.se.toFixed(2)}; sign holds in ${((tdAge?.sign ?? 1) * 100).toFixed(0)}% of refits`);
-chk('statistical', 'Printed range is honest on unseen data', Math.abs(M.interval.cal.p50 - 0.5) <= 0.12 && M.interval.cal.p80 >= 0.7, `P25-P75 held ${(M.interval.cal.p50 * 100).toFixed(0)}% (stated 50%), P10-P90 held ${(M.interval.cal.p80 * 100).toFixed(0)}% (stated 80%) on the later half of walk-forward, n=${M.interval.n}`);
-chk('statistical', 'Held-out odds rise with predicted odds', M.OH.bins.every((b: any, i: number, a: any[]) => i === 0 || b.act >= a[i - 1].act - 0.08), `held-out record by predicted-odds quintile: ${M.OH.bins.map((b: any) => (b.act * 100).toFixed(0) + '%').join(' / ')}; AUC ${M.OH.auc.toFixed(2)}`);
-chk('statistical', 'Placebo: shuffled caps do not beat the flat multiple', M.placebo.valueLoo >= flatRow.a * 0.97, `shuffled-target leave-one-out miss x${M.placebo.valueLoo.toFixed(2)} vs flat x${flatRow.a.toFixed(2)}`);
-chk('statistical', 'Placebo: shuffled labels do not beat the base rate', M.placebo.oddsCv >= M.OS.rows[0].a * 0.99, `shuffled-label Brier ${M.placebo.oddsCv.toFixed(3)} vs base rate ${M.OS.rows[0].a.toFixed(3)}`);
-chk('statistical', 'Ranking is stable under refits', rankBand <= rows.length * 0.25, `median 90% rank band is ${rankBand} places wide across ${bt.B} refits`);
-chk('statistical', 'Ranking agrees with simpler models', agreeF >= 0.5 && agreeS >= 0.5, `Spearman vs flat-multiple model ${agreeF.toFixed(2)}, vs size-only model ${agreeS.toFixed(2)}`);
-chk('info', 'FARM is selective at the default ticket', nFarm <= rows.length * 0.35, `${nFarm} of ${rows.length} rows are FARM at the plan-size ticket (0.02% of TVL, $1K-$10K), 7% dropped, 12 weeks, lifetime window, Standard rule`);
-const dq = { noTvl: ps.filter((p) => p.tvl <= 0).length, noCategory: raw.filter((r) => !r.category).length, noChains: ps.filter((p) => !p.chains.length).length, noListedDate: noListed, duplicateSlugs: ps.length - new Set(ps.map((p) => p.slug)).size, tokenNoUsableCap: ps.filter((p) => p.tok && !(p.mcap > 0)).length, pricedComps: compsP.length, revenueUsed: M.revOK };
-const sha = createHash('sha256').update(readFileSync(import.meta.filename)).digest('hex'), shaM = createHash('sha256').update(readFileSync(join(import.meta.dirname, 'dashboard/model.js'))).digest('hex');
-const edges = [0, 1, 2, 3, 5, 1e9], recordByAge = edges.slice(0, -1).map((lo, i) => { const sub = poolP.filter((p) => p.age >= lo && p.age < edges[i + 1]); return { lo, hi: edges[i + 1] > 1e8 ? null : edges[i + 1], n: sub.length, tok: sub.filter((p) => p.tok).length }; });
+// ---- 6. Self-audit: the entry grades its own homework. ----
+// Each check is a row in a data table: an id, a kind (invariant,
+// statistical, or info), a name, a pass/fail flag, and a detail string
+// that carries the measured figure. A check that fails stays in the
+// table and is shown as failed; nothing is swept under the rug.
+type AuditRow = { id: string; kind: string; name: string; pass: boolean; detail: string };
+
+// How many protocols each ledger group holds.
+const counts: Record<string, number> = {};
+for (const row of ledger) counts[row.g] = (counts[row.g] ?? 0) + 1;
+
+// True when a value, or every number nested inside it, is finite.
+const allFinite = (v: any): boolean => typeof v === 'number' ? Number.isFinite(v) : Array.isArray(v) ? v.every(allFinite) : v && typeof v === 'object' ? Object.values(v).every(allFinite) : true;
+
+// Re-fit using only the kept terms, the way the browser does, and
+// measure the worst disagreement with the full fit.
+const refit = RM.run(data, { fixed: { v: M.VS.kept, o: M.OS.kept }, light: true });
+let worstRefitGap = 0;
+for (let i = 0; i < candP.length; i++) {
+  const c: any = data.cand[i];
+  const full = M.price(c), lite = refit.price(c);
+  const gap = Math.abs(full.ifL * full.odds[HD] - lite.ifL * lite.odds[HD]) / Math.max(1, full.ifL * full.odds[HD]);
+  if (gap > worstRefitGap) worstRefitGap = gap;
+}
+
+// The default ticket, used to ask whether FARM stays selective.
+const defaultTicket = { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: HD, rule: 'std', Q1: M.Q[1] };
+const nFarm = rows.filter((r) => RM.econ(r, defaultTicket).v === 'FARM').length;
+const agreeF = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.flat));
+const agreeS = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.size));
+const rankBand = RM.q(rows.map((r) => r.rHi[HD] - r.rLo[HD]), 0.5);
+const wfMiss = RM.miss(M.V.wf), looMiss = RM.miss(M.V.loo);
+const flatRow = M.VS.rows[0];
+const ageTerm = M.OS.rows.find((r: any) => r.term === 'age');
+const ageBoot = bt.odds.find((c: any) => c.name === 'age');
+const lastO = M.OS.rows.filter((r: any) => r.kept).at(-1);
+
+// The checks themselves, as data. Each row gives the kind, the name, the
+// pass condition, and the detail string with its measured number.
+const checkRows: Array<[string, string, boolean, string]> = [
+  ['invariant', 'Ledger partition', Object.values(counts).reduce((a, b) => a + b, 0) === ps.length && ledger.length === ps.length, `${ledger.length} of ${ps.length} protocols, each in exactly one group`],
+  ['invariant', 'Each token is one comparable', new Set(compsP.map((p) => tkey(p))).size === compsP.length, `${compsP.length} priced comparables, each a distinct token (no two share a symbol or gecko id)`],
+  ['invariant', 'Unique slugs', ps.length === new Set(ps.map((p) => p.slug)).size, 'no duplicate protocol ids'],
+  ['invariant', 'Ranks in order', rows.every((r, i) => r.rank === i + 1 && (i === 0 || r.implied <= rows[i - 1].implied)), `ranks 1-${rows.length}, implied value never rises`],
+  ['invariant', 'Implied = launch value x odds', rows.every((r) => Math.abs(r.ifLaunch * r.oddsH[HD] - r.implied) <= Math.max(2, r.implied * 1e-3)), 'recomputed for every row'],
+  ['invariant', 'All figures finite', allFinite(rows) && allFinite(M.Q) && allFinite(bt.value) && allFinite(bt.odds), 'no NaN or Infinity in rows, range or coefficients'],
+  ['invariant', 'Odds are probabilities and grow with the window', rows.every((r) => r.oddsH.every((o: number) => o >= 0 && o <= 1) && r.oddsH[0] <= r.oddsH[1] + 1e-9 && r.oddsH[1] <= r.oddsH[2] + 1e-9), '0-1 range, 1y <= 2y <= 3y (lifetime depends on age)'],
+  ['invariant', 'Range is ordered', rows.every((r) => r.p10 <= r.p25 && r.p25 <= r.implied && r.implied <= r.p75 && r.p75 <= r.p90), 'P10 <= P25 <= implied <= P75 <= P90 on every row'],
+  ['invariant', 'Rank band holds the rank (90%+ of rows)', rows.filter((r) => r.rLo[HD] <= r.rank && r.rHi[HD] >= r.rank).length >= rows.length * 0.9, 'the bootstrap rank band includes the point rank'],
+  ['invariant', 'Watchlist covered', [...watch].every((s) => rows.some((r) => r.slug === s)), `${rows.filter((r) => watch.has(r.slug)).length} of ${watch.size} watchlist protocols are ranked`],
+  ['invariant', 'Costed, timed plan on every row', rows.every((r) => r.steps.length === 10 && r.steps.every((s: any) => s.cn && s.tn)), `${rows.length} rows, 10 steps each with a cost and a time`],
+  ['invariant', 'Browser refit reproduces main.ts', worstRefitGap < 1e-9, `re-fitting with the kept terms reproduces all ${rows.length} prices (max relative difference ${worstRefitGap.toExponential(1)})`],
+  ['invariant', 'No token data leaks into pre-token features', candP.every((_, i) => !('mcap' in data.cand[i]) && !('tok' in data.cand[i])), 'candidate rows carry no market cap or token flag'],
+  ['statistical', 'Value model beats the flat multiple (both tests)', looMiss < flatRow.a && wfMiss < flatRow.b, `leave-one-out x${looMiss.toFixed(2)} vs x${flatRow.a.toFixed(2)}; walk-forward x${wfMiss.toFixed(2)} vs x${flatRow.b.toFixed(2)}`],
+  ['statistical', 'Odds model beats the base rate (both tests)', lastO.a < M.OS.rows[0].a && lastO.b < M.OS.rows[0].b, `Brier ten-fold ${lastO.a.toFixed(3)} vs ${M.OS.rows[0].a.toFixed(3)}; walk-forward ${lastO.b.toFixed(3)} vs ${M.OS.rows[0].b.toFixed(3)}`],
+  ['statistical', 'Age raises token odds', !!ageBoot && ageBoot.est > 0 && (ageTerm?.sign ?? 1) >= 0.9, `age coefficient ${ageBoot?.est.toFixed(2)} +/- ${ageBoot?.se.toFixed(2)}; sign holds in ${((ageTerm?.sign ?? 1) * 100).toFixed(0)}% of refits`],
+  ['statistical', 'Printed range is honest on unseen data', Math.abs(M.interval.cal.p50 - 0.5) <= 0.12 && M.interval.cal.p80 >= 0.7, `P25-P75 held ${(M.interval.cal.p50 * 100).toFixed(0)}% (stated 50%), P10-P90 held ${(M.interval.cal.p80 * 100).toFixed(0)}% (stated 80%) on the later half of walk-forward, n=${M.interval.n}`],
+  ['statistical', 'Held-out odds rise with predicted odds', M.OH.bins.every((b: any, i: number, a: any[]) => i === 0 || b.act >= a[i - 1].act - 0.08), `held-out record by predicted-odds quintile: ${M.OH.bins.map((b: any) => (b.act * 100).toFixed(0) + '%').join(' / ')}; AUC ${M.OH.auc.toFixed(2)}`],
+  ['statistical', 'Placebo: shuffled caps do not beat the flat multiple', M.placebo.valueLoo >= flatRow.a * 0.97, `shuffled-target leave-one-out miss x${M.placebo.valueLoo.toFixed(2)} vs flat x${flatRow.a.toFixed(2)}`],
+  ['statistical', 'Placebo: shuffled labels do not beat the base rate', M.placebo.oddsCv >= M.OS.rows[0].a * 0.99, `shuffled-label Brier ${M.placebo.oddsCv.toFixed(3)} vs base rate ${M.OS.rows[0].a.toFixed(3)}`],
+  ['statistical', 'Ranking is stable under refits', rankBand <= rows.length * 0.25, `median 90% rank band is ${rankBand} places wide across ${bt.B} refits`],
+  ['statistical', 'Ranking agrees with simpler models', agreeF >= 0.5 && agreeS >= 0.5, `Spearman vs flat-multiple model ${agreeF.toFixed(2)}, vs size-only model ${agreeS.toFixed(2)}`],
+  ['info', 'FARM is selective at the default ticket', nFarm <= rows.length * 0.35, `${nFarm} of ${rows.length} rows are FARM at the plan-size ticket (0.02% of TVL, $1K-$10K), 7% dropped, 12 weeks, lifetime window, Standard rule`],
+];
+const audit: AuditRow[] = checkRows.map(([kind, name, pass, detail], i) => ({ id: `A${i + 1}`, kind, name, pass: !!pass, detail }));
+
+// Data quality: what the snapshot failed to report.
+const dq = {
+  noTvl: ps.filter((p) => p.tvl <= 0).length,
+  noCategory: raw.filter((r) => !r.category).length,
+  noChains: ps.filter((p) => !p.chains.length).length,
+  noListedDate: noListed,
+  duplicateSlugs: ps.length - new Set(ps.map((p) => p.slug)).size,
+  tokenNoUsableCap: ps.filter((p) => p.tok && !(p.mcap > 0)).length,
+  pricedComps: compsP.length,
+  revenueUsed: M.revOK,
+};
+const sha = createHash('sha256').update(readFileSync(import.meta.filename)).digest('hex');
+const shaM = createHash('sha256').update(readFileSync(join(import.meta.dirname, 'dashboard/model.js'))).digest('hex');
+const edges = [0, 1, 2, 3, 5, 1e9];
+const recordByAge = edges.slice(0, -1).map((lo, i) => {
+  const sub = poolP.filter((p) => p.age >= lo && p.age < edges[i + 1]);
+  return { lo, hi: edges[i + 1] > 1e8 ? null : edges[i + 1], n: sub.length, tok: sub.filter((p) => p.tok).length };
+});
 const enc = (d: any, k: string) => [d.tvl, d.ch7, d.age, d.cat, d.nch, d.rev, d[k]];
 const board = {
   meta: {
