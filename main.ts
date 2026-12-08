@@ -47,11 +47,24 @@ const tokStems = new Set(ps.filter((p) => p.tok).map((p) => stem(p.name)));
 const isWrap = (p: P) => !!p.wrapOf || /liquid (re)?staking|restaked|wrapped/i.test(p.cat) || /^(wrapped|staked|liquid staked)\b/i.test(p.name);
 const isVer = (p: P) => /\bv[2-9]\b/i.test(p.name) && tokStems.has(stem(p.name));
 const isBridge = (p: P) => /bridge|cross chain/i.test(p.cat), isCex = (p: P) => /^cex$/i.test(p.cat);
-const parentTok = (p: P) => { const q = p.parent ? bySlug.get(p.parent) : undefined; return !!q && q.tok; };
+const parentTok = (p: P) => !!parentOf(p);
+// the snapshot has no parent table, so a family is read from the parent field when present, else from a tokened protocol's name as a prefix
+const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const STOP = new Set(['the', 'swap', 'finance', 'protocol', 'network', 'labs', 'dao', 'defi', 'money', 'capital', 'digital', 'token', 'global', 'bank', 'yield', 'pool', 'fund', 'chain', 'dex', 'trade', 'trading', 'lend', 'lending', 'staking', 'stake', 'nft', 'game', 'games', 'gaming', 'cash', 'coin', 'gold', 'usd', 'wrapped', 'staked', 'liquid', 'ether', 'bitcoin', 'crypto', 'smart', 'super', 'meta', 'free', 'open', 'safe', 'true', 'first', 'next', 'blue', 'red', 'green', 'alpha', 'beta', 'omni', 'base', 'earn', 'vault', 'vaults', 'bridge', 'markets', 'market']);
+const tokByName = new Map(ps.filter((p) => p.tok && norm(p.name).length >= 4).map((p) => [norm(p.name), p] as [string, P]));
+const parentCache = new Map<string, [P, string] | null>();
+function parentOf(p: P): [P, string] | null {
+  if (parentCache.has(p.slug)) return parentCache.get(p.slug)!;
+  let r: [P, string] | null = null; const f = p.parent ? bySlug.get(p.parent) : undefined;
+  if (f && f.tok && f.slug !== p.slug) r = [f, 'parent field'];
+  const w = norm(p.name).split(' ');
+  for (let k = Math.min(3, w.length - 1); !r && k >= 1; k--) { const pre = w.slice(0, k).join(' '), q = tokByName.get(pre); if (pre.length >= 4 && !(k === 1 && STOP.has(pre)) && q && q.slug !== p.slug) r = [q, 'name prefix']; }
+  parentCache.set(p.slug, r); return r;
+}
 const group = (p: P): [string, string] =>
   p.tok ? ['token', p.mcap > 0 ? 'priced comparable' : 'records a token but has no usable market cap'] : isCex(p) ? ['exchange', 'category CEX'] : isBridge(p) ? ['bridge', 'category Bridge'] :
   isWrap(p) ? ['wrapped', 'wrapped or staked product'] : isVer(p) ? ['versioned', 'version of a protocol that has a token'] :
-  parentTok(p) ? ['offlist', `parent ${p.parent} records a token`] : ['ranked', 'no token, not a derivative'];
+  parentTok(p) ? ['offlist', `parent ${parentOf(p)![0].name} records a token (${parentOf(p)![1]})`] : ['ranked', 'no token, not a derivative'];
 const ledger = ps.map((p) => { const [g, r] = group(p); return { slug: p.slug, name: p.name, cat: p.cat, tvl: p.tvl, g, r }; });
 const gOf = new Map(ledger.map((l) => [l.slug, l.g]));
 
@@ -128,7 +141,7 @@ const raws = candP.map((p, i) => {
   const peers = compsP.map((cp, k) => ({ cp, k, d: (stdSize(data.comps[k]) - stdSize(c)) ** 2 + (stdAge(data.comps[k]) - stdAge(c)) ** 2 + (cp.cat === p.cat ? 0 : 1) })).sort((a, b) => a.d - b.d).slice(0, 6)
     .map(({ cp, k }) => ({ name: cp.name, cat: cp.cat, tvl: cp.tvl, mcap: cp.mcap, mult: +(cp.mcap / Math.max(cp.tvl, 1e5)).toFixed(2), held: Math.round(Math.exp(M.yC[k] - M.V.loo[k]) * Math.max(cp.tvl, 1e5)), miss: +Math.exp(Math.abs(M.V.loo[k])).toFixed(2) }));
   const f = plan(p), ageD = p.age * 365, off = !!c.off;
-  const flags = [p.tvl <= 0 ? 'no TVL recorded, valued at the $0.1M floor' : '', p.tvl > 0 && p.tvl < 1e7 ? 'thin TVL: a small deposit moves your share a lot' : '', ageD < 60 ? 'listed under 60 days ago' : '', !p.listed ? `no listing date reported; age set to the median ${medAge.toFixed(1)} years for the model` : '', off ? `parent ${p.parent} already has a token; odds x${OFF.toFixed(2)} (fixed factor)` : '', Math.max(...all3) / Math.min(...all3) > 2 ? 'the three models disagree by more than 2x' : '', p.ch7 < ch7q05 ? 'TVL fell more than at 95% of protocols this week' : ''].filter(Boolean);
+  const flags = [p.tvl <= 0 ? 'no TVL recorded, valued at the $0.1M floor' : '', p.tvl > 0 && p.tvl < 1e7 ? 'thin TVL: a small deposit moves your share a lot' : '', ageD < 60 ? 'listed under 60 days ago' : '', !p.listed ? `no listing date reported; age set to the median ${medAge.toFixed(1)} years for the model` : '', off ? `parent ${parentOf(p)![0].name} already has a token (${parentOf(p)![1]}); odds x${OFF.toFixed(2)} (fixed factor)` : '', Math.max(...all3) / Math.min(...all3) > 2 ? 'the three models disagree by more than 2x' : '', p.ch7 < ch7q05 ? 'TVL fell more than at 95% of protocols this week' : ''].filter(Boolean);
   return { p, c, pr, implied, alt, all3, contrib, peers, f, flags, off, ageD };
 });
 const ordH = [0, 1, 2, 3].map((h) => raws.map((_, i) => i).sort((a, b) => raws[b].pr.ifL * raws[b].pr.odds[h] - raws[a].pr.ifL * raws[a].pr.odds[h] || a - b));
@@ -184,12 +197,12 @@ const edges = [0, 1, 2, 3, 5, 1e9], recordByAge = edges.slice(0, -1).map((lo, i)
 const enc = (d: any, k: string) => [d.tvl, d.ch7, d.age, d.cat, d.nch, d.rev, d[k]];
 const board = {
   meta: {
-    asOf: asOfStr, model: 'radar-4', Amax: M.Amax, offFactor: OFF, recordByAge, nTotal: ps.length, counts, sha, shaModel: shaM, baseRate: M.baseRate, nComps: compsP.length, nPool: poolP.length, dq, audit, rankBand, totalImplied: rows.reduce((a, r) => a + r.implied, 0),
+    asOf: asOfStr, model: 'radar-4', Amax: M.Amax, offFactor: OFF, offParents: ledger.filter((l) => l.g === 'offlist').slice(0, 80).map((l) => ({ child: l.name, rule: l.r })), recordByAge, nTotal: ps.length, counts, sha, shaModel: shaM, baseRate: M.baseRate, nComps: compsP.length, nPool: poolP.length, dq, audit, rankBand, totalImplied: rows.reduce((a, r) => a + r.implied, 0),
     watch: { total: watch.size, ranked: rows.filter((r) => watch.has(r.slug)).length },
     value: { rows: M.VS.rows, kept: M.VS.kept, nTerms: M.VS.rows.length - 1, missLoo: looMiss, missWf: wfMiss, flatLoo: flatRow.a, flatWf: flatRow.b },
     odds: { rows: M.OS.rows, kept: M.OS.kept, nTerms: M.OS.rows.length - 1, baseCv: M.OS.rows[0].a, baseWf: M.OS.rows[0].b, brierCv: M.OS.base[0], brierWf: M.OS.base[1] },
     interval: { quantiles: M.Q, raw: M.Q0, ...M.interval }, oddsHeldOut: M.OH, placebo: M.placebo, boot: { B: bt.B, value: bt.value, odds: bt.odds }, spearman: { flat: agreeF, size: agreeS },
-    assume: { gas: GAS, tbill: TBILL, offListOddsFactor: OFF, ch7q05, medianAgeYears: +medAge.toFixed(2), defaults: { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: HD, rule: 'std' }, note: `Gas per transaction, the T-bill rate, the drop share and the off-list factor are assumptions, not snapshot data. Calibrated on the 2026-11-14 snapshot: the ticket is a plan size (0.02% of TVL, $1K-$10K), the drop share is 7% of the token value, the T-bill stays 4% and gas stays the per-chain table, so FARM is ${nFarm} of ${rows.length} rows at the defaults. The off-list factor is a fixed x0.5: the snapshot carries no parent data, so 0 rows are off-list. Protocols with no listing date use the median dated age for the model and show the date as unknown.` },
+    assume: { gas: GAS, tbill: TBILL, offListOddsFactor: OFF, ch7q05, medianAgeYears: +medAge.toFixed(2), defaults: { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: HD, rule: 'std' }, note: `Gas per transaction, the T-bill rate, the drop share and the off-list factor are assumptions, not snapshot data. Calibrated on the 2026-11-14 snapshot: the ticket is a plan size (0.02% of TVL, $1K-$10K), the drop share is 7% of the token value, the T-bill stays 4% and gas stays the per-chain table, so FARM is ${nFarm} of ${rows.length} rows at the defaults. The off-list factor is a fixed x0.5; ${rows.filter((r) => r.tier === 'off-list').length} rows are off-list (parent from the parent field, else a tokened protocol's name as a prefix). Protocols with no listing date use the median dated age for the model and show the date as unknown.` },
   },
   train: { factor: OFF, cats: M.cats, comps: data.comps.map((d: any) => enc(d, 'mcap')), pool: data.pool.map((d: any) => enc(d, 'tok')), cand: data.cand.map((d: any) => enc(d, 'off')), keptV: M.VS.kept, keptO: M.OS.kept },
   tokens: compsP.map((p, k) => ({ slug: p.slug, name: p.name, cat: p.cat, tvl: p.tvl, mcap: p.mcap, mult: +(p.mcap / Math.max(p.tvl, 1e5)).toFixed(3), held: Math.round(Math.exp(M.yC[k] - M.V.loo[k]) * Math.max(p.tvl, 1e5)), miss: +Math.exp(Math.abs(M.V.loo[k])).toFixed(3) })),
