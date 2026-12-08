@@ -76,15 +76,54 @@ const M = RM.run(data), bt = RM.boot(M, data, 200, 20261114, HD);
 const rnk = (a: number[]) => { const o = a.map((v, i) => [v, i]).sort((x, y) => x[0] - y[0]), r = Array(a.length).fill(0); for (let i = 0; i < o.length;) { let k = i; while (k + 1 < o.length && o[k + 1][0] === o[i][0]) k++; for (let m = i; m <= k; m++) r[o[m][1]] = (i + k) / 2; i = k + 1; } return r; };
 const spearman = (a: number[], b: number[]) => { const x = rnk(a), y = rnk(b), mx = x.reduce((s, v) => s + v, 0) / x.length, my = y.reduce((s, v) => s + v, 0) / y.length; let n = 0, dx = 0, dy = 0; x.forEach((v, i) => { n += (v - mx) * (y[i] - my); dx += (v - mx) ** 2; dy += (y[i] - my) ** 2; }); return n / Math.sqrt(dx * dy || 1); };
 
-// ---- 4. Farm plan: costed and timed, built from the protocol's own category, chain, size, age and recent move ----
-const GAS: Record<string, number> = { Ethereum: 6, Arbitrum: 0.3, Base: 0.1, Optimism: 0.15, Polygon: 0.05, BSC: 0.15, Solana: 0.02, Avalanche: 0.3 };
-const TBILL = 0.043, usd = (n: number) => (n >= 1e9 ? `$${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$${(n / 1e3).toFixed(0)}K` : `$${n.toFixed(0)}`);
+// ---- 4. Farm plan: a costed, timed plan from the protocol's own category, chain, size, age and recent move. ----
+// Gas price per transaction on each chain, in dollars. A chain the table
+// does not name costs $0.50 a transaction.
+const GAS: Record<string, number> = {
+  Ethereum: 6, Arbitrum: 0.3, Base: 0.1, Optimism: 0.15,
+  Polygon: 0.05, BSC: 0.15, Solana: 0.02, Avalanche: 0.3,
+};
+const TBILL = 0.043;
+const usd = (n: number) => (n >= 1e9 ? `$${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$${(n / 1e3).toFixed(0)}K` : `$${n.toFixed(0)}`);
+// The 5th percentile of the 7-day TVL move across the snapshot: the exit trigger.
 const ch7q05 = RM.q(ps.filter((p) => p.tvl > 0).map((p) => p.ch7), 0.05);
 const evmRe = /ethereum|arbitrum|base|optimism|polygon|bsc|binance|avalanche|linea|scroll|blast|mantle|zksync|gnosis|fantom|sonic|berachain|plasma|monad|mode|manta|celo|taiko|unichain|ink/i;
-const LABEL: Record<string, string> = { lending: 'Supply and borrow', trade: 'Liquidity and swaps', yield: 'Yield vault', rwa: 'Tokenised asset', cdp: 'Mint against collateral', generic: 'Core product' };
+const LABEL: Record<string, string> = {
+  lending: 'Supply and borrow', trade: 'Liquidity and swaps', yield: 'Yield vault',
+  rwa: 'Tokenised asset', cdp: 'Mint against collateral', generic: 'Core product',
+};
+
+// The chain to farm on: the cheapest gas among the protocol's chains.
+// (The snapshot carries no per-chain TVL, so every listed chain is a
+// candidate and the cheapest wins. A chain the gas table does not name
+// costs $0.50, so it only wins when nothing cheaper is listed. Ties keep
+// the earliest chain in the protocol's own list, so the choice is stable.)
+function farmChain(p: P): string {
+  if (!p.chains.length) return 'its main chain';
+  let best = p.chains[0], bestGas = GAS[best] ?? 0.5;
+  for (const c of p.chains) {
+    const g = GAS[c] ?? 0.5;
+    if (g < bestGas) { best = c; bestGas = g; }
+  }
+  return best;
+}
+
+// Which family a protocol belongs to, from its category.
+function familyOf(p: P): string {
+  if (/cdp|stable/i.test(p.cat)) return 'cdp';
+  if (/lend|borrow|curator|capital|credit/i.test(p.cat)) return 'lending';
+  if (/dex|swap|perp|deriv|option|amm/i.test(p.cat)) return 'trade';
+  if (/yield|vault|farm|stak|restak|liquidity/i.test(p.cat)) return 'yield';
+  if (/rwa|real/i.test(p.cat)) return 'rwa';
+  return 'generic';
+}
+
 function plan(p: P) {
-  const ch = p.chains[0] ?? 'its main chain', g = GAS[ch] ?? 0.5, kind = /^solana$/i.test(ch) ? 'Solana ' : evmRe.test(ch) ? 'EVM ' : '', gs = `$${g.toFixed(2)}`;
-  const fam = /cdp|stable/i.test(p.cat) ? 'cdp' : /lend|borrow|curator|capital|credit/i.test(p.cat) ? 'lending' : /dex|swap|perp|deriv|option|amm/i.test(p.cat) ? 'trade' : /yield|vault|farm|stak|restak|liquidity/i.test(p.cat) ? 'yield' : /rwa|real/i.test(p.cat) ? 'rwa' : 'generic';
+  const ch = farmChain(p);
+  const g = GAS[ch] ?? 0.5;
+  const kind = /^solana$/i.test(ch) ? 'Solana ' : evmRe.test(ch) ? 'EVM ' : '';
+  const gs = `$${g.toFixed(2)}`;
+  const fam = familyOf(p);
   const fmt = (v: number) => v >= 1e9 ? `$${(v / 1e9).toFixed(2)}B` : v >= 1e6 ? `$${(v / 1e6).toFixed(1)}M` : `$${Math.round(v / 1e3)}K`;
   const ch7Txt = p.ch7 >= 0 ? `up ${p.ch7.toFixed(1)}%` : `down ${(-p.ch7).toFixed(1)}%`;
   const nCh = p.chains.length > 1 ? ` ${p.name} runs on ${p.chains.length} chains; this plan uses ${ch}.` : '';
@@ -109,7 +148,8 @@ function plan(p: P) {
     rwa: 'Hold through any checkpoint dates and keep the position size steady; programmes like this usually reward holding time.',
     cdp: 'Use the minted asset once somewhere the protocol lists as supported, but do not loop it.',
     generic: 'Touch a second feature so activity looks like a real user.' };
-  const ageT = p.age * 365 < 60 ? `${Math.round(p.age * 365)} days` : `${p.age.toFixed(1)} years`, floor = p.tvl * (1 + ch7q05 / 100);
+  const ageT = p.age * 365 < 60 ? `${Math.round(p.age * 365)} days` : `${p.age.toFixed(1)} years`;
+  const floor = p.tvl * (1 + ch7q05 / 100);
   const S = (tag: string, t: string, d: string, tx: number, fx: number, pw: number, h: number, hw: number, cn: string, tn: string) => ({ tag, t, d, tx, fx, pw, h, hw, cn, tn });
   const steps = [
     S('SETUP', 'Set up a clean wallet', `Create a new ${kind}wallet (a hardware-backed account is best) used only for this farm and keep the seed phrase on paper. Withdraw a few dollars of ${ch}'s gas token to it from an exchange.`, 0, 1, 0, 0.17, 0, '$1.00 (one exchange withdrawal)', '10 min hands-on'),
