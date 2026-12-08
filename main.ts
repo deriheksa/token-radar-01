@@ -188,7 +188,7 @@ chk('statistical', 'Ranking is stable under refits', rankBand <= rows.length * 0
 chk('statistical', 'Ranking agrees with simpler models', agreeF >= 0.5 && agreeS >= 0.5, `Spearman vs flat-multiple model ${agreeF.toFixed(2)}, vs size-only model ${agreeS.toFixed(2)}`);
 chk('info', 'FARM is selective at the default ticket', nFarm <= rows.length * 0.35, `${nFarm} of ${rows.length} rows are FARM at the plan-size ticket (0.02% of TVL, $1K-$10K), 7% dropped, 12 weeks, lifetime window, Standard rule`);
 const dq = { noTvl: ps.filter((p) => p.tvl <= 0).length, noCategory: raw.filter((r) => !r.category).length, noChains: ps.filter((p) => !p.chains.length).length, noListedDate: noListed, duplicateSlugs: ps.length - new Set(ps.map((p) => p.slug)).size, tokenNoUsableCap: ps.filter((p) => p.tok && !(p.mcap > 0)).length, pricedComps: compsP.length, revenueUsed: M.revOK };
-const sha = createHash('sha256').update(readFileSync(import.meta.filename)).digest('hex'), shaM = createHash('sha256').update(readFileSync('dashboard/model.js')).digest('hex');
+const sha = createHash('sha256').update(readFileSync(import.meta.filename)).digest('hex'), shaM = createHash('sha256').update(readFileSync(join(import.meta.dirname, 'dashboard/model.js'))).digest('hex');
 const edges = [0, 1, 2, 3, 5, 1e9], recordByAge = edges.slice(0, -1).map((lo, i) => { const sub = poolP.filter((p) => p.age >= lo && p.age < edges[i + 1]); return { lo, hi: edges[i + 1] > 1e8 ? null : edges[i + 1], n: sub.length, tok: sub.filter((p) => p.tok).length }; });
 const enc = (d: any, k: string) => [d.tvl, d.ch7, d.age, d.cat, d.nch, d.rev, d[k]];
 const board = {
