@@ -224,6 +224,11 @@ const agreeF = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.flat))
 const agreeS = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.size));
 const rankBand = RM.q(rows.map((r) => r.rHi[HD] - r.rLo[HD]), 0.5);
 const wfMiss = RM.miss(M.V.wf), looMiss = RM.miss(M.V.loo);
+// Clean subset, rule fixed before looking at errors: cap/TVL between its 10th and 90th
+// percentile across the priced comps. The walk-forward errors cover the later-listed half
+// of the comps (oldest first), so error i belongs to comp floor(n/2)+i. Shown next to the
+// all-comps miss, never instead of it.
+const cleanErr = M.V.wf.filter((_, i) => { const y = M.yC[Math.floor(compsP.length / 2) + i]; return y >= RM.q(M.yC, 0.1) && y <= RM.q(M.yC, 0.9); });
 const flatRow = M.VS.rows[0];
 const ageTerm = M.OS.rows.find((r: any) => r.term === 'age');
 const ageBoot = bt.odds.find((c: any) => c.name === 'age');
@@ -281,7 +286,7 @@ const board = {
   meta: {
     asOf: asOfStr, model: 'radar-5', Amax: M.Amax, recordByAge, nTotal: ps.length, counts, sha, shaModel: shaM, baseRate: M.baseRate, nComps: compsP.length, nPool: poolP.length, dq, audit, rankBand, totalImplied: rows.reduce((a, r) => a + r.implied, 0),
     watch: { total: watch.size, ranked: rows.filter((r) => watch.has(r.slug)).length },
-    value: { rows: M.VS.rows, kept: M.VS.kept, nTerms: M.VS.rows.length - 1, missLoo: looMiss, missWf: wfMiss, flatLoo: flatRow.a, flatWf: flatRow.b },
+    value: { rows: M.VS.rows, kept: M.VS.kept, nTerms: M.VS.rows.length - 1, missLoo: looMiss, missWf: wfMiss, flatLoo: flatRow.a, flatWf: flatRow.b, cleanWf: RM.miss(cleanErr), cleanN: cleanErr.length, wfN: M.V.wf.length },
     odds: { rows: M.OS.rows, kept: M.OS.kept, nTerms: M.OS.rows.length - 1, baseCv: M.OS.rows[0].a, baseWf: M.OS.rows[0].b, brierCv: M.OS.base[0], brierWf: M.OS.base[1] },
     interval: { quantiles: M.Q, raw: M.Q0, ...M.interval }, oddsHeldOut: M.OH, placebo: M.placebo, boot: { B: bt.B, value: bt.value, odds: bt.odds }, spearman: { flat: agreeF, size: agreeS },
     assume: { gas: GAS, tbill: TBILL, ch7q05, medianAgeYears: +medAge.toFixed(2), defaults: { D: 'plan', share: 7, wk: 12, tbill: 0.04, hr: 25, elig: 1, gasX: 1, H: HD, rule: 'std' }, note: `Gas per transaction, the T-bill rate and the drop share are assumptions, not snapshot data. Calibrated on the 2026-11-14 snapshot: the ticket is a plan size (0.02% of TVL, $1K-$10K), the drop share is 7% of the token value, the T-bill stays 4% and gas stays the per-chain table, so FARM is ${nFarm} of ${rows.length} rows at the defaults. There is no off-list rule: the snapshot has no parent table and no untokened protocol's name or slug matches a tokened protocol's, so no row is discounted as a family child. Protocols with no listing date use the median dated age for the model and show the date as unknown.` },
