@@ -83,7 +83,7 @@ const GAS: Record<string, number> = {
   Ethereum: 6, Arbitrum: 0.3, Base: 0.1, Optimism: 0.15,
   Polygon: 0.05, BSC: 0.15, Solana: 0.02, Avalanche: 0.3,
 };
-const TBILL = 0.043;
+const TBILL = 0.04;
 const usd = (n: number) => (n >= 1e9 ? `$${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `$${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `$${(n / 1e3).toFixed(0)}K` : `$${n.toFixed(0)}`);
 // The 5th percentile of the 7-day TVL move across the snapshot: the exit trigger.
 const ch7q05 = RM.q(ps.filter((p) => p.tvl > 0).map((p) => p.ch7), 0.05);
@@ -225,7 +225,7 @@ const agreeS = spearman(rows.map((r) => r.implied), rows.map((r) => r.alt.size))
 const rankBand = RM.q(rows.map((r) => r.rHi[HD] - r.rLo[HD]), 0.5);
 const wfMiss = RM.miss(M.V.wf), looMiss = RM.miss(M.V.loo);
 // Clean subset, rule fixed before looking at errors: cap/TVL between its 10th and 90th
-// percentile across the priced comps. The walk-forward errors cover the later-listed half
+// percentile across the priced comps. The walk-forward errors cover the later half
 // of the comps (oldest first), so error i belongs to comp floor(n/2)+i. Shown next to the
 // all-comps miss, never instead of it.
 const cleanErr = M.V.wf.filter((_, i) => { const y = M.yC[Math.floor(compsP.length / 2) + i]; return y >= RM.q(M.yC, 0.1) && y <= RM.q(M.yC, 0.9); });
@@ -253,7 +253,7 @@ const checkRows: Array<[string, string, boolean, string]> = [
   ['statistical', 'Value model beats the flat multiple (both tests)', looMiss < flatRow.a && wfMiss < flatRow.b, `leave-one-out x${looMiss.toFixed(2)} vs x${flatRow.a.toFixed(2)}; walk-forward x${wfMiss.toFixed(2)} vs x${flatRow.b.toFixed(2)}`],
   ['statistical', 'Odds model beats the base rate (both tests)', lastO.a < M.OS.rows[0].a && lastO.b < M.OS.rows[0].b, `Brier ten-fold ${lastO.a.toFixed(3)} vs ${M.OS.rows[0].a.toFixed(3)}; walk-forward ${lastO.b.toFixed(3)} vs ${M.OS.rows[0].b.toFixed(3)}`],
   ['statistical', 'Age raises token odds', !!ageBoot && ageBoot.est > 0 && (ageTerm?.sign ?? 1) >= 0.9, `age coefficient ${ageBoot?.est.toFixed(2)} +/- ${ageBoot?.se.toFixed(2)}; sign holds in ${((ageTerm?.sign ?? 1) * 100).toFixed(0)}% of refits`],
-  ['statistical', 'Printed range is honest on unseen data', Math.abs(M.interval.cal.p50 - 0.5) <= 0.12 && M.interval.cal.p80 >= 0.7, `P25-P75 held ${(M.interval.cal.p50 * 100).toFixed(0)}% (stated 50%), P10-P90 held ${(M.interval.cal.p80 * 100).toFixed(0)}% (stated 80%) on the later half of walk-forward, n=${M.interval.n}`],
+  ['statistical', 'Printed range is honest on the later half', Math.abs(M.interval.cal.p50 - 0.5) <= 0.12 && M.interval.cal.p80 >= 0.7, `P25-P75 held ${(M.interval.cal.p50 * 100).toFixed(0)}% (stated 50%), P10-P90 held ${(M.interval.cal.p80 * 100).toFixed(0)}% (stated 80%) on the later half of walk-forward, n=${M.interval.n}`],
   ['statistical', 'Held-out odds rise with predicted odds', M.OH.bins.every((b: any, i: number, a: any[]) => i === 0 || b.act >= a[i - 1].act - 0.08), `held-out record by predicted-odds quintile: ${M.OH.bins.map((b: any) => (b.act * 100).toFixed(0) + '%').join(' / ')}; AUC ${M.OH.auc.toFixed(2)}`],
   ['statistical', 'Placebo: shuffled caps do not beat the flat multiple', M.placebo.valueLoo >= flatRow.a * 0.97, `shuffled-target leave-one-out miss x${M.placebo.valueLoo.toFixed(2)} vs flat x${flatRow.a.toFixed(2)}`],
   ['statistical', 'Placebo: shuffled labels do not beat the base rate', M.placebo.oddsCv >= M.OS.rows[0].a * 0.99, `shuffled-label Brier ${M.placebo.oddsCv.toFixed(3)} vs base rate ${M.OS.rows[0].a.toFixed(3)}`],
